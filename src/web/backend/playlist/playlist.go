@@ -128,6 +128,9 @@ func WritePlaylistCache(cfgPath, playlist string, tracks []*models.Track, added 
 		CoverURL  string `json:"coverUrl,omitempty"`
 		CoverPath string `json:"coverPath,omitempty"`
 		InLibrary *bool  `json:"inLibrary,omitempty"`
+		// read back by custom playlist runs (loadCustomTracks), so a re-run keeps them
+		MainArtist         string `json:"mainArtist,omitempty"`
+		MusicBrainzTrackID string `json:"mbTrackId,omitempty"`
 	}
 	type cache struct {
 		Tracks []cachedTrack `json:"tracks"`
@@ -158,6 +161,8 @@ func WritePlaylistCache(cfgPath, playlist string, tracks []*models.Track, added 
 			CoverURL:  coverURL,
 			CoverPath: t.CoverPath,
 			InLibrary: inLibrary,
+			MainArtist:         t.MainArtist,
+			MusicBrainzTrackID: t.MusicBrainzTrackID,
 		}
 	}
 
