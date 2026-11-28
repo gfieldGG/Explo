@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
+	"explo/src/config"
 	"explo/src/util"
 	"explo/src/web"
 	"explo/src/web/backend/defs"
 
+	"github.com/ilyakaznacheev/cleanenv"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 )
@@ -316,23 +319,27 @@ func (p *Playlist) HandleDeleteCustomPlaylist(w http.ResponseWriter, r *http.Req
 	}, web.SampleEnv)
 
 	if deleteTracks {
+		var fileValues map[string]string
 		if data, err := os.ReadFile(p.cfg.WebEnvPath); err == nil {
-			env := p.settings.ParseEnvText(string(data))
-			if env["USE_SUBDIRECTORY"] == "true" && env["DOWNLOAD_DIR"] != "" {
-				prefix := cases.Title(language.Und).String(id) // "custom-1234" -> "Custom-1234"
-				removed, err := util.RemoveDirsByPrefix(env["DOWNLOAD_DIR"], prefix)
-				if err != nil {
-					slog.Warn("custom-playlists: track cleanup failed", "id", id, "err", err)
-				} else {
-					slog.Info("custom-playlists: removed download dirs", "id", id, "count", removed)
-					if removed > 0 {
-						util.TriggerLibraryRefresh(p.cfg)
-					}
-				}
+			fileValues = p.settings.ParseEnvText(string(data))
+		}
+		downloadDir, useSubDir, err := resolveDownloadLocation(fileValues)
+		if err != nil {
+			slog.Warn("custom-playlists: skipping track cleanup, could not resolve download location", "id", id, "err", err)
+		} else if useSubDir && downloadDir != "" {
+			prefix := cases.Title(language.Und).String(id) // "custom-1234" -> "Custom-1234"
+			removed, err := util.RemoveDirsByPrefix(downloadDir, prefix)
+			if err != nil {
+				slog.Warn("custom-playlists: track cleanup failed", "id", id, "err", err)
 			} else {
-				slog.Info("custom-playlists: skipping track cleanup", "id", id,
-					"use_subdir", env["USE_SUBDIRECTORY"], "download_dir", env["DOWNLOAD_DIR"])
+				slog.Info("custom-playlists: removed download dirs", "id", id, "count", removed)
+				if removed > 0 {
+					util.TriggerLibraryRefresh(p.cfg)
+				}
 			}
+		} else {
+			slog.Info("custom-playlists: skipping track cleanup", "id", id,
+				"use_subdir", useSubDir, "download_dir", downloadDir)
 		}
 	}
 
@@ -436,4 +443,24 @@ func (p *Playlist) HandleBackgroundArt(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(map[string]string{"url": url}); err != nil {
 		slog.Error("background-art: failed to write response", "err", err.Error())
 	}
+}
+
+// resolveDownloadLocation returns DOWNLOAD_DIR and USE_SUBDIRECTORY as explo runs see them: the
+// current .env file first, then the process environment, then the config defaults.
+func resolveDownloadLocation(fileValues map[string]string) (string, bool, error) {
+	var dl config.DownloadConfig
+	if err := cleanenv.ReadEnv(&dl); err != nil { // environment and defaults
+		return "", false, err
+	}
+	if v := fileValues["DOWNLOAD_DIR"]; v != "" {
+		dl.DownloadDir = v
+	}
+	if v := fileValues["USE_SUBDIRECTORY"]; v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return "", false, fmt.Errorf("USE_SUBDIRECTORY: %w", err)
+		}
+		dl.UseSubDir = b
+	}
+	return dl.DownloadDir, dl.UseSubDir, nil
 }
