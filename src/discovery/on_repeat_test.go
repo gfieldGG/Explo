@@ -27,13 +27,15 @@ func keys(recs []topRecording) []string {
 }
 
 func TestMergeRecordingsSumsSplitRows(t *testing.T) {
-	got := mergeRecordings([]topRecording{
+	tier := []topRecording{
 		rec("a", "Test Band", 11),
 		rec("b", "Other Band", 15),
 		{RecordingMbid: "a", ArtistName: "Test Band", ReleaseName: "Test Album (Deluxe)", ListenCount: 9},
 		{ArtistName: "No Mbid Band", TrackName: "Common Song", ListenCount: 2},
 		{ArtistName: "no mbid band", TrackName: "COMMON SONG", ListenCount: 2},
-	})
+	}
+	assignIdentities([][]topRecording{tier})
+	got := mergeRecordings(tier)
 	if len(got) != 3 {
 		t.Fatalf("len=%d want 3: %+v", len(got), got)
 	}
@@ -42,6 +44,27 @@ func TestMergeRecordingsSumsSplitRows(t *testing.T) {
 	}
 	if got[2].ListenCount != 4 {
 		t.Errorf("rows without MBID merged to %d listens, want 4", got[2].ListenCount)
+	}
+}
+
+func TestPickOnRepeatMergesSongsAcrossMbidsAndRanges(t *testing.T) {
+	// the same song listened to under two recording MBIDs, e.g. after correcting a duplicate
+	// MusicBrainz entry; a same-titled song by another artist stays separate
+	song := func(mbid string, count int) topRecording {
+		return topRecording{RecordingMbid: mbid, ArtistName: "Test Band", ArtistMbids: []string{"band"}, TrackName: "Common Song", ListenCount: count}
+	}
+	other := topRecording{RecordingMbid: "other", ArtistName: "Other Band", TrackName: "Common Song", ListenCount: 7}
+	month := []topRecording{rec("top", "Top Band", 8), other, song("wrong", 4), song("right", 4)}
+	thisMonth := []topRecording{song("right", 4), rec("new", "New Band", 4)}
+
+	got := pickOnRepeat([][]topRecording{month, thisMonth}, []float64{1, 1})
+	// the merged song has 8 plays last month and ties with the top song at 8/8; ties keep pick
+	// order. It's listed with the MBID of the most recent range it's in.
+	if want := "[top right new other]"; fmt.Sprint(keys(got)) != want {
+		t.Fatalf("picked %v want %s", keys(got), want)
+	}
+	if got[1].ListenCount != 8 {
+		t.Errorf("merged song has %d listens, want 8", got[1].ListenCount)
 	}
 }
 

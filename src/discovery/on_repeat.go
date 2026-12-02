@@ -39,15 +39,21 @@ type topRecording struct {
 	ReleaseMbid   string   `json:"release_mbid"`
 	ReleaseName   string   `json:"release_name"`
 	TrackName     string   `json:"track_name"`
+
+	id int // identity across rows and ranges, see assignIdentities
 }
 
-// key identifies a recording across rows and ranges. ListenBrainz splits a recording into
-// several rows when its listens were submitted with different release names.
-func (r topRecording) key() string {
+// identityKeys returns the keys under which rows count as the same song: the recording MBID,
+// and the artist with the normalized title.
+func (r topRecording) identityKeys() []string {
+	var keys []string
 	if r.RecordingMbid != "" {
-		return r.RecordingMbid
+		keys = append(keys, "mbid:"+r.RecordingMbid)
 	}
-	return strings.ToLower(r.ArtistName) + "|" + strings.ToLower(r.TrackName)
+	if title := util.NormalizeTitle(r.TrackName); title != "" {
+		keys = append(keys, "song:"+r.artistKey()+"|"+title)
+	}
+	return keys
 }
 
 func (r topRecording) artistKey() string {
@@ -76,17 +82,47 @@ func (c *ListenBrainz) fetchTopRecordings(user, statsRange string, count int) ([
 	return resp.Payload.Recordings, nil
 }
 
-// mergeRecordings sums the listen counts of rows with the same key and sorts the result by
+// assignIdentities gives rows sharing a recording MBID or artist and title the same id, across
+// all tiers. ListenBrainz lists a song in several rows when its listens were submitted with
+// different release names, or mapped to different recordings of the same song (e.g. a
+// duplicate MusicBrainz entry).
+func assignIdentities(tiers [][]topRecording) {
+	ids := make(map[string]int)
+	next := 0
+	for _, tier := range tiers {
+		for i := range tier {
+			keys := tier[i].identityKeys()
+			id, found := 0, false
+			for _, k := range keys {
+				if id, found = ids[k]; found {
+					break
+				}
+			}
+			if !found {
+				next++
+				id = next
+			}
+			for _, k := range keys {
+				if _, ok := ids[k]; !ok {
+					ids[k] = id
+				}
+			}
+			tier[i].id = id
+		}
+	}
+}
+
+// mergeRecordings sums the listen counts of rows with the same id and sorts the result by
 // count, keeping ListenBrainz' order for ties.
 func mergeRecordings(recs []topRecording) []topRecording {
-	idx := make(map[string]int, len(recs))
+	idx := make(map[int]int, len(recs))
 	merged := make([]topRecording, 0, len(recs))
 	for _, r := range recs {
-		if i, ok := idx[r.key()]; ok {
+		if i, ok := idx[r.id]; ok {
 			merged[i].ListenCount += r.ListenCount
 			continue
 		}
-		idx[r.key()] = len(merged)
+		idx[r.id] = len(merged)
 		merged = append(merged, r)
 	}
 	sort.SliceStable(merged, func(i, j int) bool { return merged[i].ListenCount > merged[j].ListenCount })
@@ -97,29 +133,30 @@ func mergeRecordings(recs []topRecording) []topRecording {
 // the first tier being the one to fill up from, and weights[i] being tier i's ordering weight.
 // It returns the recordings strongest first.
 func pickOnRepeat(tiers [][]topRecording, weights []float64) []topRecording {
+	assignIdentities(tiers)
 	for i := range tiers {
 		tiers[i] = mergeRecordings(tiers[i])
 	}
 
 	// a recording's strength is its count relative to its range's top count, weighted by the
 	// range's recency, at its best range
-	score := make(map[string]float64)
+	score := make(map[int]float64)
 	for i, tier := range tiers {
 		if len(tier) == 0 || tier[0].ListenCount == 0 {
 			continue
 		}
 		for _, r := range tier {
-			if s := weights[i] * float64(r.ListenCount) / float64(tier[0].ListenCount); s > score[r.key()] {
-				score[r.key()] = s
+			if s := weights[i] * float64(r.ListenCount) / float64(tier[0].ListenCount); s > score[r.id] {
+				score[r.id] = s
 			}
 		}
 	}
 
 	var picked []topRecording
-	seen := make(map[string]bool)
+	seen := make(map[int]bool)
 	add := func(r topRecording) {
-		if len(picked) < onRepeatSize && r.ListenCount >= onRepeatMinPlays && !seen[r.key()] {
-			seen[r.key()] = true
+		if len(picked) < onRepeatSize && r.ListenCount >= onRepeatMinPlays && !seen[r.id] {
+			seen[r.id] = true
 			picked = append(picked, r)
 		}
 	}
@@ -134,7 +171,21 @@ func pickOnRepeat(tiers [][]topRecording, weights []float64) []topRecording {
 		}
 	}
 
-	sort.SliceStable(picked, func(i, j int) bool { return score[picked[i].key()] > score[picked[j].key()] })
+	// a merged song takes its details (recording MBID, release) from the most recent range it's in,
+	// so a song listened to under a corrected MBID uses the corrected one; tiers go oldest to newest
+	latest := make(map[int]topRecording)
+	for _, tier := range tiers {
+		for _, r := range tier {
+			latest[r.id] = r
+		}
+	}
+	for i, r := range picked {
+		l := latest[r.id]
+		l.ListenCount = r.ListenCount
+		picked[i] = l
+	}
+
+	sort.SliceStable(picked, func(i, j int) bool { return score[picked[i].id] > score[picked[j].id] })
 	return spreadArtists(picked)
 }
 
