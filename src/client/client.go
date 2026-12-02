@@ -250,6 +250,7 @@ func (c *Client) CreatePlaylist(tracks []*models.Track) error {
 			slog.Info("track not found in library, leaving it out of the playlist", "system", c.System, "title", track.CleanTitle, "artist", track.MainArtist)
 		}
 	}
+	tracks = dropDuplicateSongs(tracks)
 	if err := c.API.CreatePlaylist(tracks); err != nil {
 		return fmt.Errorf("[%s] failed to create playlist: %s", c.System, err.Error())
 	}
@@ -258,6 +259,24 @@ func (c *Client) CreatePlaylist(tracks []*models.Track) error {
 		return fmt.Errorf("[%s] failed to update playlist: %s", c.System, err.Error())
 	}
 	return nil
+}
+
+// dropDuplicateSongs leaves out tracks that matched a library song an earlier track already
+// matched, e.g. two ListenBrainz entries for the same song under different recording MBIDs.
+func dropDuplicateSongs(tracks []*models.Track) []*models.Track {
+	seen := make(map[string]bool, len(tracks))
+	out := make([]*models.Track, 0, len(tracks))
+	for _, track := range tracks {
+		if track.Present && track.ID != "" {
+			if seen[track.ID] {
+				slog.Info("track matched a song already in the playlist, leaving it out", "title", track.CleanTitle, "artist", track.MainArtist, "id", track.ID)
+				continue
+			}
+			seen[track.ID] = true
+		}
+		out = append(out, track)
+	}
+	return out
 }
 
 func (c *Client) DeletePlaylist() error {
